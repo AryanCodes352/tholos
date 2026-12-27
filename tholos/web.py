@@ -1320,10 +1320,15 @@ async def login(request: Request) -> Response:
 
 async def events(request: Request) -> Response:
     db = db_of(request)
-    try:
-        since = int(request.headers.get("last-event-id") or request.query_params.get("since") or 0)
-    except ValueError:
-        since = 0
+    cursor = request.headers.get("last-event-id") or request.query_params.get("since")
+    if cursor:
+        try:
+            since = int(cursor)
+        except ValueError:
+            since = 0
+    else:
+        latest = w.latest_events(db, 1)
+        since = latest[0]["seq"] if latest else 0
 
     async def stream():
         # The generator is cancelled by StreamingResponse when the client goes away.
