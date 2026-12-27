@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 import re
@@ -1196,9 +1197,9 @@ def test_concurrent_decide_returns_friendly_partial(client, side, monkeypatch):
     assert not Worker.instances[-1].wakes
 
 
-def read_one_event(url, timeout=5):
+def read_one_event(url, timeout=5, headers=None):
     lines = []
-    with httpx.stream("GET", url, timeout=timeout) as response:
+    with httpx.stream("GET", url, timeout=timeout, headers=headers) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         for line in response.iter_lines():
@@ -1212,6 +1213,36 @@ def test_sse_replay(live, side):
     w.add_event(side, "you", "note", "1", "note changed")
     lines = read_one_event(live + "/events?since=0")
     assert any("note changed" in line for line in lines)
+
+
+def test_sse_last_event_id_replays_next_event(live, side):
+    w.add_event(side, "you", "note", "1", "already seen")
+    seq = w.latest_events(side, 1)[0]["seq"]
+    w.add_event(side, "you", "task", "2", "missed change")
+    lines = read_one_event(live + "/events?since=0", headers={"Last-Event-ID": str(seq)})
+    assert any("missed change" in line for line in lines)
+    assert not any("already seen" in line for line in lines)
+
+
+def test_sse_fresh_connection_skips_history(side):
+    w.add_event(side, "you", "note", "1", "old change")
+    request = types.SimpleNamespace(
+        headers={}, query_params={}, app=types.SimpleNamespace(
+            state=types.SimpleNamespace(db=side, sse_active=0)
+        )
+    )
+
+    async def read():
+        response = await web.events(request)
+        w.add_event(side, "you", "task", "2", "new change")
+        try:
+            return await asyncio.wait_for(anext(response.body_iterator), timeout=2)
+        finally:
+            await response.body_iterator.aclose()
+
+    event = asyncio.run(read())
+    assert "new change" in event
+    assert "old change" not in event
 
 
 def test_sse_live_event(live, side):
